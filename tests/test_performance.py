@@ -22,7 +22,7 @@ class TestPerformance:
         user = User.objects.create_user('testuser', 'test@example.com', 'password')
         permissions = [
             Permission.objects.create(
-                key=f'test.permission{i}',
+                key=f'test.action{i}',
                 module='test',
                 capability=f'action{i}',
                 label=f'Permission {i}',
@@ -39,7 +39,7 @@ class TestPerformance:
 
         # First check (loads from DB)
         start = time.time()
-        result = resolver.check_permission(user, 'test.permission50')
+        result = resolver.check_permission(user, 'test.action50')
         elapsed = time.time() - start
 
         assert result is True
@@ -47,7 +47,7 @@ class TestPerformance:
 
         # Second check (from cache)
         start = time.time()
-        result = resolver.check_permission(user, 'test.permission50')
+        result = resolver.check_permission(user, 'test.action50')
         elapsed = time.time() - start
 
         assert result is True
@@ -60,7 +60,7 @@ class TestPerformance:
         # Create permissions
         permissions = [
             Permission.objects.create(
-                key=f'test.permission{i}',
+                key=f'test.action{i}',
                 module='test',
                 capability=f'action{i}',
                 label=f'Permission {i}',
@@ -78,7 +78,7 @@ class TestPerformance:
         # Check multiple permissions
         start = time.time()
         for i in range(50):
-            resolver.check_permission(user, f'test.permission{i}')
+            resolver.check_permission(user, f'test.action{i}')
         elapsed = time.time() - start
 
         # Should be fast even with many checks

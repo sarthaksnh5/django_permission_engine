@@ -65,15 +65,11 @@ pytest --cov=django_permission_engine --cov-report=html
 pytest tests/test_models.py -v
 ```
 
-### Step 4: Create Migrations
+### Step 4: Migrations
 
-```bash
-# Create migrations
-python manage.py makemigrations django_permission_engine
-
-# Apply migrations
-python manage.py migrate
-```
+Nothing to do for library development: `tests/settings.py` sets
+`MIGRATION_MODULES = {"django_permission_engine": None}`, so the test database
+is built straight from the models.
 
 ---
 
@@ -135,8 +131,29 @@ UPR_CONFIG = {
     # Optional: Custom function to control who can manage permissions
     # If not provided, defaults to superuser only
     'can_manage_permissions': None,  # See "Configuring Permission Management Access" below
+    # Optional (0.2.0+):
+    'grantable_permissions': None,   # callable(request) -> set of keys the caller may grant; None = default
+    'autodiscover': True,            # import <app>.upr_config for every installed app
+    'cache_timeout': 3600,           # seconds a user's effective permissions stay cached
+    'report_unregistered_actions': False,  # list unprotected viewset actions in `manage.py check`
 }
 ```
+
+Unknown keys are ignored with a `manage.py check` warning (`upr.W001`).
+
+#### Who may grant what (0.2.0+)
+
+Every endpoint that hands out permissions (assign to user, bulk assign, assign
+to group, put a user in a group) checks the caller's **grantable** keys:
+
+- superusers may grant anything;
+- everyone else may grant only keys they hold themselves (direct or via a group).
+
+Requests outside that set get `403` with the offending `permission_keys`.
+Change the rule with `UPR_CONFIG['grantable_permissions']` (a callable or
+dotted path taking the request and returning a set of keys, or `None` for no
+limit), or override `get_grantable_permission_keys(self, request)` on your
+viewset subclass.
 
 #### Configuring Permission Management Access
 
@@ -217,13 +234,32 @@ UPR_GROUP_MODEL = 'myapp.DepartmentUserGroup'  # app_label.ModelName
 
 ### Step 3: Run Migrations
 
-```bash
-# Create migrations
-python manage.py makemigrations
+The library ships **no migrations**: your project generates them (this lets the
+group FK point at your own `UPR_GROUP_MODEL`). Store them in your project, not
+inside the installed package, or they are lost on every reinstall or upgrade:
 
-# Apply migrations
-python manage.py migrate
+```python
+# settings.py
+MIGRATION_MODULES = {
+    "django_permission_engine": "myapp.upr_migrations",  # a package in your repo
+}
 ```
+
+```bash
+mkdir -p myapp/upr_migrations && touch myapp/upr_migrations/__init__.py
+python manage.py makemigrations django_permission_engine
+python manage.py migrate
+git add myapp/upr_migrations
+```
+
+`manage.py check` warns (`upr.W004`) when the migrations would land in site-packages.
+
+**Moving existing migrations** (projects that already ran `makemigrations` into
+site-packages): copy the files from
+`<venv>/site-packages/django_permission_engine/migrations/` into the new folder,
+keeping their names, set `MIGRATION_MODULES`, and run
+`python manage.py showmigrations django_permission_engine`. Nothing is
+re-applied because the app label and migration names do not change.
 
 ### Step 4: Add URL Configuration (For Catalog API)
 
@@ -264,7 +300,13 @@ class OrdersModule:
     actions = ['cancel', 'refund', 'ship']
 ```
 
-**Important**: Make sure this file is imported when Django starts. You can:
+**Since 0.2.0** every installed app's `upr_config` module (file or package) is
+imported automatically when Django starts, like `admin.py`. Turn this off with
+`UPR_CONFIG['autodiscover'] = False`, or point it at another module name with
+`UPR_CONFIG['config_module']`. Keep these modules free of model imports: they
+load before other apps' `ready()`.
+
+Before 0.2.0 you had to import the file yourself, for example:
 
 1. Import it in your app's `apps.py`:
 ```python
@@ -1174,13 +1216,10 @@ curl -H "Authorization: Bearer <token>" http://localhost:8000/api/permissions/ca
 
 ### Issue: Migration Errors
 
-**Solution:**
-```bash
-# Delete migrations and recreate
-rm django_permission_engine/migrations/0001_initial.py
-python manage.py makemigrations django_permission_engine
-python manage.py migrate
-```
+**Solution:** make sure `MIGRATION_MODULES['django_permission_engine']` points
+at a folder in your project (see "Run Migrations" above) and that folder is
+committed. Never delete an applied migration; if the folder was lost, restore
+the files from version control or another environment with the same history.
 
 ### Issue: Import Errors
 

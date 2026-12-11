@@ -59,6 +59,10 @@ TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 
+# The library ships no migrations (the consuming project generates them).
+# Build test tables straight from the models.
+MIGRATION_MODULES = {"django_permission_engine": None}
+
 # UPR Configuration
 UPR_CONFIG = {
     "validate_on_startup": False,  # Disable for tests

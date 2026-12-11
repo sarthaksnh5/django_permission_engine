@@ -107,7 +107,8 @@ class TestValidateCommand:
         registry.register_module('users', crud=['view'])
 
         out = StringIO()
-        call_command('upr_validate', stdout=out)
+        with pytest.raises(CommandError):  # users.view is in code but not in DB
+            call_command('upr_validate', stdout=out)
 
         output = out.getvalue()
         assert 'orphaned' in output.lower()

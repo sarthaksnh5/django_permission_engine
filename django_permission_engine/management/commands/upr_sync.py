@@ -2,7 +2,6 @@
 Management command to sync permissions with database
 """
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
 
 from django_permission_engine import get_registry
 
@@ -25,6 +24,17 @@ class Command(BaseCommand):
             '--keep-orphans',
             action='store_true',
             help='Keep orphaned permissions (default: delete them)',
+        )
+        parser.add_argument(
+            '--clean-orphans',
+            action='store_true',
+            help='Delete orphaned permissions (the default; kept for explicitness)',
+        )
+        parser.add_argument(
+            '--allow-empty',
+            action='store_true',
+            help='Sync even when no permissions are registered (deletes every '
+                 'permission in the database unless --keep-orphans)',
         )
         parser.add_argument(
             '--verbose',
@@ -77,11 +87,11 @@ class Command(BaseCommand):
             # Sync
             if dry_run:
                 self.stdout.write(self.style.WARNING('DRY RUN - No changes will be made'))
-                plan = registry.sync(dry_run=True)
+                plan = registry.sync(dry_run=True, allow_empty=options['allow_empty'])
                 self._display_plan(plan, verbose)
             else:
                 self.stdout.write('Syncing permissions...')
-                result = registry.sync()
+                result = registry.sync(allow_empty=options['allow_empty'])
                 self._display_result(result, verbose)
                 self.stdout.write(
                     self.style.SUCCESS('Sync complete.')

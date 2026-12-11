@@ -428,3 +428,28 @@ This allows you to:
 - Have public actions alongside protected ones
 - Gradually expand permission coverage
 - Maintain flexibility in your permission strategy
+
+## Listing unprotected actions (0.2.0+)
+
+Because unregistered actions are allowed, a typo in a module or action name
+silently turns a check off. To see every action that uses `PermissionRequired`
+with a `module` but has no registered permission:
+
+```bash
+python manage.py upr_unregistered            # table
+python manage.py upr_unregistered --format json
+```
+
+Entries marked "module not registered" usually mean a misspelled `module`.
+
+To get the same list as warnings from `manage.py check` (and so in CI), set:
+
+```python
+UPR_CONFIG = {
+    # ...
+    'report_unregistered_actions': True,  # default False
+}
+```
+
+This only reports. Runtime behaviour does not change: unregistered actions
+are still allowed.

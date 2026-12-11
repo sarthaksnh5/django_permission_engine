@@ -267,3 +267,19 @@ User permission cache key `user_permissions:{user_id}` includes both direct and 
 - Existing code that only uses direct permissions is unchanged.
 - If you do not create any groups or memberships, behavior is the same as before.
 - Resolution: `check_permission(user, key)` is true if the user has the key **directly or via any group**.
+
+## `add_groups()` and group grants (0.2.0+)
+
+`UPRHelper(user).add_groups(group_ids=[...])` replaces the user's group
+memberships. Group permissions apply **through the membership**: they are not
+copied into the user's direct permissions. Removing a permission from a group,
+deactivating a group, or removing the user from it takes effect immediately.
+
+Versions before 0.2.0 copied group permissions into direct `UserPermission`
+rows. Those copies keep granting access after the group changes. Find them with
+`python manage.py upr_group_copies` and, after review, remove them with
+`--delete` (users keep the access through their groups).
+
+Use `django_permission_engine.api.get_permission_keys(user)` (or
+`UPRHelper.get_effective_permission_keys()`) wherever you need what a user can
+actually do; direct permissions alone no longer include group grants.

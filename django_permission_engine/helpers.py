@@ -7,6 +7,11 @@ and effective permission keys (direct + from groups).
 from typing import List, Set
 
 
+def _display_user(user):
+    from .models import _display_user as display
+    return display(user)
+
+
 class UPRHelper:
     """
     Helper for a given user: direct permissions, groups, and effective permissions.
@@ -17,7 +22,8 @@ class UPRHelper:
     - get_permission_keys_from_groups(): set of permission keys from groups only
     - get_effective_permission_keys(): set of all permission keys (direct + groups), cached
     - add_permission(permission_keys): replace user's direct permissions with the given list
-    - add_groups(group_ids=..., group_slugs=..., granted_by=...): replace user's groups with the given list
+    - add_groups(group_ids=..., group_slugs=..., granted_by=...): replace user's groups
+      (group permissions apply through membership; they are not copied)
     """
 
     def __init__(self, user):
@@ -79,7 +85,7 @@ class UPRHelper:
                 'capability': up.permission.capability,
                 'label': up.permission.label,
                 'granted_at': up.granted_at,
-                'granted_by': getattr(up.granted_by, 'username', str(up.granted_by)) if up.granted_by else None,
+                'granted_by': _display_user(up.granted_by),
                 'source': 'direct',
             }
             for up in user_permissions
@@ -95,7 +101,7 @@ class UPRHelper:
                 'slug': m.group.slug,
                 'description': m.group.description or '',
                 'joined_at': m.joined_at,
-                'granted_by': getattr(m.granted_by, 'username', str(m.granted_by)) if m.granted_by else None,
+                'granted_by': _display_user(m.granted_by),
             }
             for m in memberships
         ]
@@ -138,96 +144,30 @@ class UPRHelper:
             result.append(item)
         return result
 
-    def add_permission(self, permission_keys=None):
+    def add_permission(self, permission_keys=None, granted_by=None):
         """
         Replace user's direct permissions with the given list of permission keys.
-        Does not change group memberships or group permissions.
+        Does not change group memberships or group permissions. Unknown or
+        inactive keys are skipped. Atomic and cache-safe.
         """
-        from .models import UserPermission, Permission
-        if permission_keys is None:
-            permission_keys = []
-        self.user.upr_permissions.all().delete()
-        permissions = Permission.objects.filter(key__in=permission_keys)
-        to_create = [UserPermission(user=self.user, permission=perm) for perm in permissions]
-        if to_create:
-            UserPermission.objects.bulk_create(to_create, ignore_conflicts=True)
+        from . import api
+        api.set_user_permissions(self.user, permission_keys or [], granted_by=granted_by)
         return True
 
     def add_groups(self, group_ids=None, group_slugs=None, granted_by=None):
         """
-        Replace user's groups and sync direct permissions to match.
+        Replace the user's group memberships (active groups only).
 
-        1. Get permission IDs that belong to the user's current groups.
-        2. Remove only those permissions from the user's direct permissions (not all).
-        3. Remove previous groups (all UserGroupMembership for this user).
-        4. If new groups: assign user to new groups and add their permissions to direct.
-        5. If empty: only previous groups and their permissions are removed; other direct
-           permissions (e.g. manually assigned) are kept.
-
-        Args:
-            group_ids: List of PermissionGroup primary keys (e.g. [1, 2]).
-            group_slugs: List of PermissionGroup slugs (e.g. ['editors', 'viewers']).
-            granted_by: User who granted (optional, for audit).
+        Changed in 0.2.0: group permissions are no longer copied into the
+        user's direct permissions. They apply through the membership, so
+        removing a permission from a group (or the user from the group) takes
+        effect for the user. Direct permissions are left untouched. To find
+        copies made by earlier versions, run `manage.py upr_group_copies`.
 
         Returns:
             int: Number of groups assigned.
         """
-        from .models import get_group_model, UserGroupMembership, GroupPermission, UserPermission, Permission
-
-        GroupModel = get_group_model()
-
-        if group_ids is None:
-            group_ids = []
-        if group_slugs is None:
-            group_slugs = []
-
-        # 1. Permission IDs that belong to the user's current groups (before we remove them)
-        current_group_ids = list(
-            self.user.upr_group_memberships.values_list('group_id', flat=True)
+        from . import api
+        return api.set_user_groups(
+            self.user, group_ids=group_ids, group_slugs=group_slugs, granted_by=granted_by
         )
-        if current_group_ids:
-            permission_ids_from_groups = set(
-                GroupPermission.objects.filter(group_id__in=current_group_ids)
-                .values_list('permission_id', flat=True)
-                .distinct()
-            )
-            # 2. Remove only those permissions (from removed groups), not all
-            UserPermission.objects.filter(
-                user=self.user,
-                permission_id__in=permission_ids_from_groups
-            ).delete()
-
-        # 3. Remove previous groups
-        self.user.upr_group_memberships.all().delete()
-
-        if not group_ids and not group_slugs:
-            return 0
-
-        # 4. Assign new groups (use swappable group model)
-        if group_ids:
-            groups = GroupModel.objects.filter(pk__in=group_ids, is_active=True)
-        else:
-            groups = GroupModel.objects.filter(slug__in=group_slugs, is_active=True)
-
-        to_create = [
-            UserGroupMembership(user=self.user, group=group, granted_by=granted_by)
-            for group in groups
-        ]
-        if to_create:
-            UserGroupMembership.objects.bulk_create(to_create)
-
-        # 5. Add direct permissions from the new groups (ignore if already has from manual assign)
-        group_ids_list = [g.id for g in groups]
-        permission_ids = GroupPermission.objects.filter(
-            group_id__in=group_ids_list,
-            permission__is_active=True
-        ).values_list('permission_id', flat=True).distinct()
-        if permission_ids:
-            perms = Permission.objects.filter(pk__in=permission_ids)
-            new_user_perms = [
-                UserPermission(user=self.user, permission=p, granted_by=granted_by)
-                for p in perms
-            ]
-            UserPermission.objects.bulk_create(new_user_perms, ignore_conflicts=True)
-
-        return len(to_create)

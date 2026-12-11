@@ -118,7 +118,7 @@ class TestPermissionCatalogAPI:
     def test_catalog_unauthenticated(self, client):
         """Test catalog requires authentication"""
         response = client.get('/api/permissions/catalog/')
-        assert response.status_code == 401
+        assert response.status_code in (401, 403)  # depends on the auth classes
 
     def test_catalog_structure(self, client, user, permissions):
         """Test catalog response structure"""

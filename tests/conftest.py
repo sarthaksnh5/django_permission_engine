@@ -46,12 +46,20 @@ def user_with_permission(user, permission):
     return user
 
 
+@pytest.fixture(autouse=True)
+def _clean_registry_and_cache():
+    """Every test starts with an empty registry and an empty cache."""
+    from django.core.cache import cache
+    from django_permission_engine import get_registry
+    get_registry().reset()
+    cache.clear()
+    yield
+    get_registry().reset()
+    cache.clear()
+
+
 @pytest.fixture
 def registry():
-    """Get registry instance"""
+    """The global registry (emptied before each test)"""
     from django_permission_engine import get_registry
-    # Clear registry for clean tests
-    from django_permission_engine.registry import _default_registry
-    import django_permission_engine.registry
-    django_permission_engine.registry._default_registry = None
     return get_registry()

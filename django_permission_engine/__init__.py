@@ -15,15 +15,14 @@ from .permissions import (
 )
 from .helpers import UPRHelper
 
-__version__ = "0.1.0"
-__author__ = "Your Name"
-__email__ = "your.email@example.com"
+__version__ = "0.2.0"
+__author__ = "Sarthak Singh"
 
 default_app_config = "django_permission_engine.apps.PermissionEngineConfig"
 
 # Lazy-load submodules to avoid AppRegistryNotReady when importing models
-# Usage: from django_permission_engine import views, models, urls, helpers, serializers
-_SUBMODULES = ("views", "models", "urls", "helpers", "serializers")
+# Usage: from django_permission_engine import api, views, models, urls, helpers, serializers
+_SUBMODULES = ("views", "models", "urls", "helpers", "serializers", "api", "caching")
 
 
 def __getattr__(name):
@@ -48,4 +47,6 @@ __all__ = [
     "urls",
     "helpers",
     "serializers",
+    "api",
+    "caching",
 ]

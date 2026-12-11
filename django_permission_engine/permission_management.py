@@ -6,6 +6,20 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from . import api
+
+
+def _display_user(user):
+    from .models import _display_user as display
+    return display(user)
+
+
+def _forbidden(keys):
+    return Response(
+        {'error': 'You are not allowed to grant these permissions', 'permission_keys': keys},
+        status=status.HTTP_403_FORBIDDEN,
+    )
+
 if TYPE_CHECKING:
     from rest_framework.permissions import BasePermission
     from rest_framework.request import Request
@@ -58,6 +72,10 @@ class ConfigurablePermissionManagementPermission(_get_base_permission_class()):
                     return bool(func(request))
             except Exception:
                 # If function fails, fall back to superuser check
+                import logging
+                logging.getLogger(__name__).exception(
+                    "UPR_CONFIG['can_manage_permissions'] raised; falling back to is_superuser"
+                )
                 return request.user.is_superuser
         
         # Default: superuser only
@@ -79,6 +97,14 @@ class UserPermissionManagementViewSet(viewsets.ViewSet):
     - POST /api/permissions/bulk-revoke/ - Bulk revoke permissions
     """
     permission_classes = [ConfigurablePermissionManagementPermission]
+
+    def get_grantable_permission_keys(self, request):
+        """
+        Keys this request may grant (to a user, or to a user via a group).
+        None = no limit. Default: superusers unlimited, others only keys they
+        hold (see UPR_CONFIG['grantable_permissions']). Override per viewset.
+        """
+        return api.get_grantable_permission_keys(request)
 
     @action(detail=False, methods=['get'], url_path='users/(?P<user_id>[^/.]+)')
     def user_permissions(self, request, user_id=None, *args, **kwargs):
@@ -114,14 +140,14 @@ class UserPermissionManagementViewSet(viewsets.ViewSet):
                 'capability': up.permission.capability,
                 'label': up.permission.label,
                 'granted_at': up.granted_at,
-                'granted_by': up.granted_by.username if up.granted_by else None,
+                'granted_by': _display_user(up.granted_by),
             }
             for up in user_permissions
         ]
 
         response_data = {
             'user_id': user.id,
-            'username': getattr(user, 'username', str(user)),
+            'username': _display_user(user),
             'permissions': permissions_data,
             'total': len(permissions_data),
         }
@@ -156,7 +182,7 @@ class UserPermissionManagementViewSet(viewsets.ViewSet):
         groups_data = UPRHelper(user).serialize_user_groups()
         return Response({
             'user_id': user.id,
-            'username': getattr(user, 'username', str(user)),
+            'username': _display_user(user),
             'groups': groups_data,
             'total': len(groups_data),
         })
@@ -200,6 +226,13 @@ class UserPermissionManagementViewSet(viewsets.ViewSet):
                 {'error': 'Group not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
+        from .models import GroupPermission
+        group_keys = GroupPermission.objects.filter(
+            group=group, permission__is_active=True
+        ).values_list('permission__key', flat=True)
+        blocked = api.disallowed_keys(self.get_grantable_permission_keys(request), group_keys)
+        if blocked:
+            return _forbidden(blocked)
         membership, created = UserGroupMembership.objects.get_or_create(
             user=user,
             group=group,
@@ -309,6 +342,10 @@ class UserPermissionManagementViewSet(viewsets.ViewSet):
                 {'error': f'Permission with key {permission_key} not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
+
+        blocked = api.disallowed_keys(self.get_grantable_permission_keys(request), [permission.key])
+        if blocked:
+            return _forbidden(blocked)
 
         # Create or get existing assignment
         user_permission, created = UserPermission.objects.get_or_create(
@@ -444,7 +481,7 @@ class UserPermissionManagementViewSet(viewsets.ViewSet):
 
         if found_count != requested_count:
             # Find which users are missing by comparing as strings
-            found_user_pks = set(str(uid) for uid in users.values_list('id', flat=True))
+            found_user_pks = set(str(uid) for uid in users.values_list('pk', flat=True))
             requested_user_pks = set(str(uid) for uid in user_ids)
             missing_user_ids = requested_user_pks - found_user_pks
             
@@ -453,23 +490,32 @@ class UserPermissionManagementViewSet(viewsets.ViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        # Bulk assign
-        assignments_created = 0
-        assignments_updated = 0
+        blocked = api.disallowed_keys(self.get_grantable_permission_keys(request), found_keys)
+        if blocked:
+            return _forbidden(blocked)
 
-        for user in users:
-            for permission in permissions:
-                user_permission, created = UserPermission.objects.get_or_create(
-                    user=user,
-                    permission=permission,
-                    defaults={'granted_by': request.user}
-                )
-                if created:
-                    assignments_created += 1
-                else:
-                    user_permission.granted_by = request.user
-                    user_permission.save(update_fields=['granted_by'])
-                    assignments_updated += 1
+        # Bulk assign (atomic; one insert; caches cleared after commit)
+        from django.db import transaction
+        from .caching import invalidate_users
+        users = list(users)
+        permissions = list(permissions)
+        with transaction.atomic():
+            existing = set(
+                UserPermission.objects.filter(user__in=users, permission__in=permissions)
+                .values_list('user_id', 'permission_id')
+            )
+            UserPermission.objects.filter(
+                user__in=users, permission__in=permissions
+            ).update(granted_by=request.user)
+            new_rows = [
+                UserPermission(user=u, permission=p, granted_by=request.user)
+                for u in users for p in permissions
+                if (u.pk, p.pk) not in existing
+            ]
+            UserPermission.objects.bulk_create(new_rows, ignore_conflicts=True)
+            invalidate_users([u.pk for u in users])
+        assignments_created = len(new_rows)
+        assignments_updated = len(existing)
 
         return Response({
             'message': 'Permissions assigned successfully',
@@ -534,7 +580,7 @@ class UserPermissionManagementViewSet(viewsets.ViewSet):
 
         if found_count != requested_count:
             # Find which users are missing by comparing as strings
-            found_user_pks = set(str(uid) for uid in users.values_list('id', flat=True))
+            found_user_pks = set(str(uid) for uid in users.values_list('pk', flat=True))
             requested_user_pks = set(str(uid) for uid in user_ids)
             missing_user_ids = requested_user_pks - found_user_pks
             

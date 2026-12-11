@@ -3,8 +3,17 @@ Runtime permission resolution and DRF integration
 """
 from __future__ import annotations
 
+import logging
+import re
 from typing import Optional, Set, TYPE_CHECKING
+
 from django.core.cache import cache
+
+from .caching import user_permissions_cache_key
+
+logger = logging.getLogger(__name__)
+_KEY_PART_RE = re.compile(r'^[a-z0-9_]+$')
+DEFAULT_CACHE_TIMEOUT = 3600
 
 if TYPE_CHECKING:
     from rest_framework.permissions import BasePermission
@@ -38,8 +47,21 @@ class PermissionResolver:
         'destroy': 'delete',
     }
 
-    def __init__(self, cache_timeout: int = 3600):
-        self.cache_timeout = cache_timeout
+    def __init__(self, cache_timeout: Optional[int] = None):
+        # None: read UPR_CONFIG['cache_timeout'] (default 3600s) at use time
+        self._cache_timeout = cache_timeout
+
+    @property
+    def cache_timeout(self) -> int:
+        if self._cache_timeout is not None:
+            return self._cache_timeout
+        from django.conf import settings
+        config = getattr(settings, 'UPR_CONFIG', {}) or {}
+        return config.get('cache_timeout', DEFAULT_CACHE_TIMEOUT)
+
+    @cache_timeout.setter
+    def cache_timeout(self, value):
+        self._cache_timeout = value
 
     def resolve(
         self,
@@ -127,12 +149,11 @@ class PermissionResolver:
             True if permission exists in registry, False otherwise
         """
         try:
-            from django_permission_engine import get_registry
-            registry = get_registry()
-            return permission_key in registry.get_all_permission_keys()
+            from .registry import get_registry
+            return get_registry().has_permission_key(permission_key)
         except Exception:
-            # If registry is not available, assume permission doesn't exist
-            # This allows the action (opt-in model)
+            # Opt-in model: an unavailable registry means "not registered".
+            logger.exception("UPR registry lookup failed for %s; allowing (opt-in)", permission_key)
             return False
 
     def check_permission(self, user, permission_key: str) -> bool:
@@ -171,14 +192,7 @@ class PermissionResolver:
         if len(parts) < 2:
             return False
 
-        # Check each part is valid identifier
-        import re
-        pattern = r'^[a-z0-9_]+$'
-        for part in parts:
-            if not re.match(pattern, part):
-                return False
-
-        return True
+        return all(_KEY_PART_RE.match(part) for part in parts)
 
     def get_user_permissions(self, user) -> Set[str]:
         """
@@ -187,7 +201,7 @@ class PermissionResolver:
         This method should be overridden by applications
         to provide their own permission assignment logic.
         """
-        cache_key = f'user_permissions:{user.id}'
+        cache_key = user_permissions_cache_key(user.pk)
         permissions = cache.get(cache_key)
 
         if permissions is None:
@@ -203,29 +217,21 @@ class PermissionResolver:
         Union of: direct UserPermission assignments and permissions from
         all active groups the user belongs to (UserGroupMembership -> GroupPermission).
         """
-        keys = set()
-        try:
-            from .models import UserPermission
-            direct = UserPermission.objects.filter(
+        from .models import GroupPermission, UserGroupMembership, UserPermission
+
+        keys = set(
+            UserPermission.objects.filter(
                 user=user, permission__is_active=True
             ).values_list('permission__key', flat=True)
-            keys.update(direct)
-        except Exception:
-            pass
-        try:
-            from .models import UserGroupMembership, GroupPermission
-            # Permissions from user's active groups
-            group_ids = UserGroupMembership.objects.filter(
-                user=user, group__is_active=True
-            ).values_list('group_id', flat=True)
-            if group_ids:
-                group_keys = GroupPermission.objects.filter(
-                    group_id__in=group_ids,
-                    permission__is_active=True
-                ).values_list('permission__key', flat=True)
-                keys.update(group_keys)
-        except Exception:
-            pass
+        )
+        group_ids = UserGroupMembership.objects.filter(
+            user=user, group__is_active=True
+        ).values('group_id')
+        keys.update(
+            GroupPermission.objects.filter(
+                group_id__in=group_ids, permission__is_active=True
+            ).values_list('permission__key', flat=True)
+        )
         return keys
 
 
@@ -272,13 +278,15 @@ class PermissionRequired(_get_base_permission_class()):
         """
         Get DRF action name from view.
         """
-        # Check if view has action attribute
+        # ViewSets set .action (None for unrouted methods; kept as-is)
         if hasattr(view, 'action'):
             return view.action
 
-        # Infer from HTTP method and URL
+        # Infer from HTTP method and URL (plain APIView)
         method = request.method
-        has_pk = 'pk' in view.kwargs
+        lookup = getattr(view, 'lookup_url_kwarg', None) or getattr(view, 'lookup_field', 'pk')
+        view_kwargs = getattr(view, 'kwargs', None) or {}
+        has_pk = 'pk' in view_kwargs or lookup in view_kwargs
 
         if method == 'GET':
             return 'retrieve' if has_pk else 'list'

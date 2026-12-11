@@ -23,9 +23,9 @@ class PermissionFactory(factory.django.DjangoModelFactory):
     class Meta:
         model = Permission
 
-    key = factory.Sequence(lambda n: f'test.permission{n}')
     module = 'test'
     capability = factory.Sequence(lambda n: f'action{n}')
+    key = factory.LazyAttribute(lambda obj: f'{obj.module}.{obj.capability}')
     label = factory.LazyAttribute(lambda obj: f'{obj.capability.title()} Test')
     is_active = True
     is_deprecated = False

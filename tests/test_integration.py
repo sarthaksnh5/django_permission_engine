@@ -67,8 +67,9 @@ class TestIntegration:
             action = 'list'
 
         class MockRequest:
-            user = user
             method = 'GET'
+
+        MockRequest.user = user
 
         perm_class = PermissionRequired()
         result = perm_class.has_permission(MockRequest(), MockViewSet())
@@ -292,6 +293,7 @@ class TestOptInIntegration:
         
         # Phase 2: Expand permissions (simulate by re-registering)
         # In real scenario, you would update the module definition
+        registry.reset()
         registry.register_module(
             'users',
             crud=['view', 'create', 'update', 'delete'],

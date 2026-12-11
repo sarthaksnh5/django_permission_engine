@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework import serializers
 
+from . import api
 from .models import get_group_model, GroupPermission, Permission
 from .permission_management import ConfigurablePermissionManagementPermission
 
@@ -119,12 +120,22 @@ class GroupManagementViewSet(viewsets.ModelViewSet):
             'total': len(data),
         })
 
+    def get_grantable_permission_keys(self, request):
+        """
+        Keys this request may put into a group. None = no limit.
+        Default: superusers unlimited, others only keys they hold
+        (see UPR_CONFIG['grantable_permissions']). Override per viewset.
+        """
+        return api.get_grantable_permission_keys(request)
+
     @action(detail=True, methods=['post'], url_path='assign')
     def assign_permission(self, request, pk=None, *args, **kwargs):
         """
         Replace all permissions for this group with the given list.
         Body: {"permission_keys": ["module.capability", ...]}
-        Deletes existing group permissions and assigns only the keys passed.
+
+        Unknown or inactive keys -> 400. Keys the caller may not grant -> 403
+        (only keys being added are checked; keys the group already has may stay).
         """
         group = self.get_object()
         permission_keys = request.data.get('permission_keys', [])
@@ -133,23 +144,33 @@ class GroupManagementViewSet(viewsets.ModelViewSet):
                 {'error': 'permission_keys must be a list'},
                 status=status.HTTP_400_BAD_REQUEST
             )
-        GroupPermission.objects.filter(group=group).delete()
-        if not permission_keys:
-            return Response({
-                'message': 'Group permissions updated (all removed)',
-                'group_id': group.id,
-                'assigned_count': 0,
-            }, status=status.HTTP_200_OK)
-        perms = Permission.objects.filter(key__in=permission_keys, is_active=True)
-        to_create = [
-            GroupPermission(group=group, permission=p, granted_by=request.user)
-            for p in perms
-        ]
-        GroupPermission.objects.bulk_create(to_create)
+        requested = set(permission_keys)
+        current = set(
+            GroupPermission.objects.filter(group=group).values_list('permission__key', flat=True)
+        )
+        blocked = api.disallowed_keys(
+            self.get_grantable_permission_keys(request), requested - current
+        )
+        if blocked:
+            return Response(
+                {'error': 'You are not allowed to grant these permissions',
+                 'permission_keys': blocked},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        try:
+            assigned = api.set_group_permissions(
+                group, requested, granted_by=request.user, strict=True
+            )
+        except api.UnknownPermissionError as exc:
+            return Response(
+                {'error': 'Unknown or inactive permission keys', 'permission_keys': exc.keys},
+                status=status.HTTP_400_BAD_REQUEST
+            )
         return Response({
-            'message': 'Group permissions updated successfully',
+            'message': 'Group permissions updated successfully' if assigned
+            else 'Group permissions updated (all removed)',
             'group_id': group.id,
-            'assigned_count': len(to_create),
+            'assigned_count': assigned,
         }, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'], url_path='revoke')

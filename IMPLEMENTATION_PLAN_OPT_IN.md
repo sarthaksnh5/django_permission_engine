@@ -145,10 +145,10 @@ This already exists and is correct. No changes needed.
 - [x] Update SETUP.md with opt-in explanation
 - [x] Update runtime-resolution.md with new flow
 - [x] Update drf-integration.md with opt-in section
-- [ ] Implement `permission_exists_in_registry()` method
-- [ ] Update `resolve()` method to check registry first
-- [ ] Add unit tests for opt-in behavior
-- [ ] Add integration tests
+- [x] Implement `permission_exists_in_registry()` method
+- [x] Update `resolve()` method to check registry first
+- [x] Add unit tests for opt-in behavior
+- [x] Add integration tests
 - [ ] Verify backward compatibility
 - [ ] Update changelog
 

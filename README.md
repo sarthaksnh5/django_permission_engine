@@ -14,7 +14,7 @@ Django Permission Engine provides a single-source, action-aware, declarative per
 - 📊 **Frontend-Ready** - Permission catalog API for frontend consumption
 - 🚫 **Drift Prevention** - Startup validation ensures code and database never drift
 - ⚡ **Performance** - O(1) permission checks with optional caching
-- ✅ **Opt-In Model** - Only actions defined in UPR config require permissions; others are allowed
+- ✅ **Opt-In Model** - Only actions defined in UPR config require permissions; others are allowed (`manage.py upr_unregistered` lists them)
 - 👥 **User Groups** - Assign permissions to groups, then assign users to groups; effective permissions = direct + group
 
 ## Installation
@@ -59,11 +59,23 @@ class UsersModule:
     actions = ['reset_password']
 ```
 
+The library ships no migrations; generate them into your own project:
+
+```python
+MIGRATION_MODULES = {"django_permission_engine": "myapp.upr_migrations"}
+```
+
+```bash
+python manage.py makemigrations django_permission_engine && python manage.py migrate
+```
+
 ### 4. Sync to Database
 
 ```bash
 python manage.py upr_sync
 ```
+
+`upr_config.py` modules in your installed apps are picked up automatically.
 
 ### 5. Assign Permissions to Users
 
@@ -84,15 +96,19 @@ POST /api/permissions/bulk-assign/
 }
 ```
 
-Or programmatically:
+Or programmatically (atomic and cache-safe; includes group grants when checking):
 
 ```python
-from django_permission_engine.models import Permission, UserPermission
+from django_permission_engine import api as upr
 
-user = User.objects.get(username='john')
-permission = Permission.objects.get(key='users.view')
-UserPermission.objects.get_or_create(user=user, permission=permission)
+upr.grant_permissions(user, ["users.view"], granted_by=request.user)
+upr.has_perm(user, "users.view")          # True (direct or via a group)
+upr.revoke_permissions(user, ["users.view"])
 ```
+
+Every API endpoint that hands out permissions only lets the caller grant keys
+they hold themselves (superusers: anything). See SETUP.md for
+`UPR_CONFIG['grantable_permissions']`.
 
 ### 6. Use in ViewSets
 
@@ -122,7 +138,7 @@ Full documentation is available in the `docs/` folder:
 ## Requirements
 
 - Python 3.8+
-- Django 3.2+
+- Django 3.2+ (tested on 5.2)
 - Django REST Framework 3.12+
 
 ## License

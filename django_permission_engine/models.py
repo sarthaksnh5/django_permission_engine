@@ -6,9 +6,21 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models.signals import post_save, post_delete
 from django.dispatch import receiver
-from django.core.cache import cache
 from django.utils.translation import gettext_lazy as _
 import re
+
+
+def _display_user(user):
+    """Readable name for any user model (works without a `username` field)."""
+    if user is None:
+        return None
+    get_username = getattr(user, "get_username", None)
+    if callable(get_username):
+        try:
+            return get_username()
+        except Exception:  # pragma: no cover - defensive
+            pass
+    return str(user)
 
 
 class PermissionQuerySet(models.QuerySet):
@@ -125,7 +137,8 @@ class Permission(models.Model):
                 "Permission key must be in format: module.capability"
             )
 
-        module, capability = self.key.split(".", 1)
+        # The capability is the last segment; modules may be dotted ("breakdown.visit")
+        module, capability = self.key.rsplit(".", 1)
 
         # Validate module matches
         if self.module and self.module != module:
@@ -162,7 +175,7 @@ class Permission(models.Model):
 
         # Auto-populate module and capability from key
         if self.key and "." in self.key:
-            module, capability = self.key.split(".", 1)
+            module, capability = self.key.rsplit(".", 1)
             if not self.module:
                 self.module = module
             if not self.capability:
@@ -266,8 +279,7 @@ class UserPermission(models.Model):
 
     def __str__(self):
         # Use getattr to safely access username attribute
-        username = getattr(self.user, 'username', str(self.user))
-        return f"{username} - {self.permission.key}"
+        return f"{_display_user(self.user)} - {self.permission.key}"
 
 
 def get_group_model():
@@ -276,13 +288,20 @@ def get_group_model():
     Default when UPR_GROUP_MODEL is not set: PermissionGroup.
     """
     from django.apps import apps
+    from django.core.exceptions import ImproperlyConfigured
     model_label = getattr(settings, 'UPR_GROUP_MODEL', None)
     if not model_label:
         return PermissionGroup
     try:
-        return apps.get_model(model_label, require_ready=True)
-    except (LookupError, ValueError):
-        return PermissionGroup
+        return apps.get_model(model_label, require_ready=False)
+    except ValueError:
+        raise ImproperlyConfigured(
+            "UPR_GROUP_MODEL must be of the form 'app_label.ModelName', got %r" % model_label
+        )
+    except LookupError:
+        raise ImproperlyConfigured(
+            "UPR_GROUP_MODEL refers to model %r that has not been installed" % model_label
+        )
 
 
 def _get_group_model_string():
@@ -407,41 +426,51 @@ class UserGroupMembership(models.Model):
         verbose_name_plural = "User Group Memberships"
 
     def __str__(self):
-        username = getattr(self.user, 'username', str(self.user))
-        return f"{username} - {self.group}"
+        return f"{_display_user(self.user)} - {self.group}"
 
 
-# Signal handlers for cache invalidation
-@receiver([post_save, post_delete], sender=UserPermission)
+# Signal handlers for cache invalidation.
+# Note: bulk_create / queryset.update() send no signals. Code paths in this
+# library that use them call the caching.invalidate_* helpers explicitly.
+@receiver([post_save, post_delete], sender=UserPermission, dispatch_uid="upr_user_permission_changed")
 def invalidate_user_permission_cache(sender, instance, **kwargs):
-    """Invalidate user permission cache when permissions change"""
-    cache_key = f'user_permissions:{instance.user.id}'
-    cache.delete(cache_key)
+    """Invalidate user permission cache when a direct grant changes."""
+    from .caching import invalidate_users
+    invalidate_users([instance.user_id])
 
 
-@receiver([post_save, post_delete], sender=Permission)
+@receiver([post_save, post_delete], sender=Permission, dispatch_uid="upr_permission_changed")
 def invalidate_permission_cache(sender, instance, **kwargs):
-    """Invalidate permission catalog cache when permissions change"""
-    cache.delete('permission_catalog')
+    """A permission changed (e.g. is_active toggled): clear the catalog and every holder."""
+    from .caching import invalidate_catalog, invalidate_permission_holders
+    invalidate_catalog()
+    invalidate_permission_holders([instance.pk])
 
 
 def _invalidate_cache_for_group_members(group):
     """Delete user_permissions cache for every user in this group."""
-    user_ids = UserGroupMembership.objects.filter(group=group).values_list('user_id', flat=True)
-    for uid in user_ids:
-        cache.delete(f'user_permissions:{uid}')
+    from .caching import invalidate_group_members
+    invalidate_group_members([group.pk])
 
 
-@receiver([post_save, post_delete], sender=UserGroupMembership)
+@receiver([post_save, post_delete], sender=UserGroupMembership, dispatch_uid="upr_membership_changed")
 def invalidate_user_permission_cache_on_membership(sender, instance, **kwargs):
     """Invalidate cache when user is added/removed from a group"""
-    cache.delete(f'user_permissions:{instance.user_id}')
+    from .caching import invalidate_users
+    invalidate_users([instance.user_id])
 
 
-@receiver([post_save, post_delete], sender=GroupPermission)
+@receiver([post_save, post_delete], sender=GroupPermission, dispatch_uid="upr_group_permission_changed")
 def invalidate_user_permission_cache_on_group_permission(sender, instance, **kwargs):
     """Invalidate cache for all users in the group when group permissions change"""
-    _invalidate_cache_for_group_members(instance.group)
+    from .caching import invalidate_group_members
+    invalidate_group_members([instance.group_id])
 
 
-# Signal for swappable group model is connected in apps.py ready()
+def invalidate_cache_on_group_change(sender, instance, **kwargs):
+    """
+    Receiver for the (swappable) group model: saving a group (e.g. is_active
+    toggled) changes what its members are granted. Connected in apps.ready()
+    as a module-level function so the weak reference stays alive.
+    """
+    _invalidate_cache_for_group_members(instance)

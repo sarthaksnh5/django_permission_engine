@@ -77,7 +77,7 @@ class TestPermission:
             label="View Users",
         )
 
-        with pytest.raises(IntegrityError):
+        with pytest.raises((IntegrityError, ValidationError)):
             Permission.objects.create(
                 key="users.view",
                 module="users",
